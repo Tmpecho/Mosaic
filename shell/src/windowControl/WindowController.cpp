@@ -91,13 +91,25 @@ void WindowController::requestLock()
 
 bool WindowController::requestApplication(const QString &id)
 {
-        return canLaunchApplications() && applications.requestApplication(id);
+        if (!canLaunchApplications())
+                return false;
+        if (mode == WindowControlClient::Mode::Managed
+            && id != applications.desiredApplicationId()) {
+                responseTimer.start();
+                measuredApplication = id;
+                measuredSerial = 0;
+        }
+        if (applications.requestApplication(id))
+                return true;
+        responseTimer.invalidate();
+        return false;
 }
 
 void WindowController::requestHome()
 {
         if (!canLaunchApplications())
                 return;
+        responseTimer.invalidate();
         applications.requestClose();
         if (mode == WindowControlClient::Mode::Managed)
                 activateShell();
@@ -216,6 +228,7 @@ void WindowController::applyLock(quint32 serial, quint32 appliedGeneration, bool
 void WindowController::sessionChanged()
 {
         if (session.isLocked()) {
+                responseTimer.invalidate();
                 presentationSerial = 0;
                 presentationRun = 0;
                 activeRun = 0;
@@ -242,6 +255,8 @@ void WindowController::sessionChanged()
 
 void WindowController::synchronizeApplications()
 {
+        if (responseTimer.isValid() && measuredApplication != applications.desiredApplicationId())
+                responseTimer.invalidate();
         bool presentationLost = false;
         QSet<quint64> live;
         const auto *catalog = applications.catalog();
@@ -328,6 +343,8 @@ void WindowController::reconcilePresentation()
         }
         presentationSerial = serial;
         presentationRun = runId;
+        if (responseTimer.isValid() && run->id == measuredApplication)
+                measuredSerial = serial;
         applicationRequests.insert(serial, {Action::Activate, runId});
 }
 
@@ -399,6 +416,8 @@ void WindowController::stopApplication(quint64 runId, const QString &message)
         if (run == runs.end() || run->rejected
             || run->state == ApplicationController::State::Stopping)
                 return;
+        if (run->id == measuredApplication)
+                responseTimer.invalidate();
         run->rejected = true;
         cancelWindowTimeout(runId);
         const auto id = run->id;
@@ -454,6 +473,17 @@ void WindowController::activationFinished(
             && serial > lastPresentationSerial) {
                 lastPresentationSerial = serial;
                 activeRun = runId;
+                if (runId && serial == presentationSerial && serial == measuredSerial
+                    && responseTimer.isValid() && runId == desiredRun()) {
+                        const auto elapsedUs = responseTimer.nsecsElapsed() / 1000;
+                        responseTimer.invalidate();
+                        qInfo().noquote() << QStringLiteral(
+                                "MOSAIC_RESPONSE app=%1 run=%2 serial=%3 elapsed_us=%4")
+                                .arg(measuredApplication)
+                                .arg(runId)
+                                .arg(serial)
+                                .arg(elapsedUs);
+                }
                 emit stateChanged();
         }
         if (serial != presentationSerial)
@@ -481,6 +511,7 @@ void WindowController::activationFinished(
 
 void WindowController::fail(const QString &message)
 {
+        responseTimer.invalidate();
         qWarning().noquote() << "Window control:" << message;
         if (mode == WindowControlClient::Mode::Failed)
                 return;

@@ -2,6 +2,7 @@
 
 #include "ApplicationController.h"
 #include "WindowControlClient.h"
+#include <QElapsedTimer>
 #include <QMap>
 
 class SessionController;
@@ -93,4 +94,8 @@ private:
         quint64 presentationRun = 0;
         quint64 activeRun = 0;
         quint32 lastPresentationSerial = 0;
+
+        QElapsedTimer responseTimer;
+        QString measuredApplication;
+        quint32 measuredSerial = 0;
 };
